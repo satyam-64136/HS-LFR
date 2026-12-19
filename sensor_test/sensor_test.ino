@@ -1,0 +1,115 @@
+// Dyoraa 16-channel sensor board - bench test + live calibration (Arduino Nano)
+// Needs the library "SSD1306Ascii" (Library Manager). Works without the OLED too (Serial 115200).
+//
+// Wiring (Nano):
+//   sensor GND -> GND      sensor VCC -> 5V      sensor Cin -> A0
+//   sensor S0 -> A1        S1 -> A2              S2 -> A3        S3 -> D4
+//   OLED GND -> GND        OLED VCC -> 5V (or 3V3 if the module says 3.3V only)
+//   OLED SDA -> A4         OLED SCL -> A5
+//   MODE button: D2 to GND        CAL button: D11 to GND
+#include <Wire.h>
+#include "SSD1306Ascii.h"
+#include "SSD1306AsciiWire.h"
+
+#define OLED_ADDR 0x3C            // some modules use 0x3D
+
+const uint8_t SIG = A0;
+const uint8_t SEL[4] = {A1, A2, A3, 4};   // S0, S1, S2, S3
+const uint8_t BTN_MODE = 2;               // switches the screen
+const uint8_t BTN_CAL  = 11;              // starts / stops calibration
+
+SSD1306AsciiWire oled;
+
+uint16_t raw[16], vmin[16], vmax[16];
+bool calibrating = false;
+uint8_t screen = 0;                       // 0 = raw 0-1023, 1 = calibrated 0-100
+uint32_t lastDraw = 0, lastPrint = 0;
+
+void scan() {
+  for (uint8_t ch = 0; ch < 16; ch++) {
+    for (uint8_t b = 0; b < 4; b++) digitalWrite(SEL[b], (ch >> b) & 1);
+    delayMicroseconds(20);                // let the multiplexer settle
+    analogRead(SIG);                      // throw-away read
+    raw[ch] = analogRead(SIG);
+  }
+}
+
+bool pressed(uint8_t pin, bool &last) {
+  bool now = (digitalRead(pin) == LOW);
+  bool edge = now && !last;
+  last = now;
+  return edge;
+}
+
+void num(uint16_t v) {
+  if (v < 1000) oled.print(' ');
+  if (v < 100) oled.print(' ');
+  if (v < 10) oled.print(' ');
+  oled.print(v);
+}
+
+void resetCal() {
+  for (uint8_t i = 0; i < 16; i++) { vmin[i] = 1023; vmax[i] = 0; }
+}
+
+void draw() {
+  oled.setCursor(0, 0);
+  if (calibrating) oled.print(F("CALIBRATING - sweep"));
+  else if (screen == 0) oled.print(F("RAW 0-1023"));
+  else oled.print(F("CALIBRATED 0-100"));
+  oled.clearToEOL();
+  for (uint8_t r = 0; r < 4; r++) {       // each row = 4 channels: 0-3, 4-7, 8-11, 12-15
+    oled.setCursor(0, 2 + r);
+    for (uint8_t c = 0; c < 4; c++) {
+      uint8_t i = r * 4 + c;
+      uint16_t v = raw[i];
+      if (screen == 1 && vmax[i] > vmin[i]) {
+        int32_t n = ((int32_t)raw[i] - (int32_t)vmin[i]) * 100L / ((int32_t)vmax[i] - (int32_t)vmin[i]);
+        v = constrain(n, 0, 100);
+      }
+      num(v);
+      oled.print(' ');
+    }
+    oled.clearToEOL();
+  }
+  oled.setCursor(0, 7);
+  oled.print(F("MODE=view  CAL=calib"));
+}
+
+void setup() {
+  Serial.begin(115200);
+  for (uint8_t i = 0; i < 4; i++) pinMode(SEL[i], OUTPUT);
+  pinMode(BTN_MODE, INPUT_PULLUP);
+  pinMode(BTN_CAL, INPUT_PULLUP);
+  resetCal();
+  Wire.begin();
+  Wire.setClock(400000L);
+  oled.begin(&Adafruit128x64, OLED_ADDR);  // for a 1.3" SH1106 screen use &SH1106_128x64
+  oled.setFont(Adafruit5x7);
+  oled.clear();
+}
+
+void loop() {
+  static bool lastMode = false, lastCal = false;
+  scan();
+
+  if (calibrating) {
+    for (uint8_t i = 0; i < 16; i++) {
+      if (raw[i] < vmin[i]) vmin[i] = raw[i];
+      if (raw[i] > vmax[i]) vmax[i] = raw[i];
+    }
+  }
+  if (pressed(BTN_MODE, lastMode)) { screen = (screen + 1) % 2; delay(20); }
+  if (pressed(BTN_CAL, lastCal)) {
+    calibrating = !calibrating;
+    if (calibrating) resetCal();
+    delay(20);
+  }
+
+  uint32_t now = millis();
+  if (now - lastDraw >= 150) { lastDraw = now; draw(); }
+  if (now - lastPrint >= 50) {            // 16 values per line, handy for the Serial Plotter
+    lastPrint = now;
+    for (uint8_t i = 0; i < 16; i++) { Serial.print(raw[i]); Serial.print(i < 15 ? ',' : '\n'); }
+  }
+}
