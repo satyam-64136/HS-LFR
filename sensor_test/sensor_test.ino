@@ -25,15 +25,29 @@ bool calibrating = false;
 uint8_t screen = 0;                       // 0 = raw 0-1023, 1 = calibrated 0-100, 2 = HOLD (frozen)
 uint32_t lastDraw = 0, lastPrint = 0;
 
+bool reverseScan = false;                 // 'r' in Serial Monitor: scan 15 -> 0 instead of 0 -> 15
+uint16_t settleUs = 20;                   // 'd' in Serial Monitor: toggles 20 us / 1000 us settle time
+
 void scan() {
-  for (uint8_t ch = 0; ch < 16; ch++) {
+  for (uint8_t n = 0; n < 16; n++) {
+    uint8_t ch = reverseScan ? (15 - n) : n;
     for (uint8_t b = 0; b < 4; b++) digitalWrite(SEL[b], (ch >> b) & 1);
-    delayMicroseconds(20);                // let the multiplexer settle
+    delayMicroseconds(settleUs);          // let the multiplexer settle
     analogRead(SIG);                      // throw-away read
     uint16_t sum = 0;
     for (uint8_t k = 0; k < 4; k++) sum += analogRead(SIG);   // average 4 reads to cut noise
     raw[ch] = sum >> 2;
   }
+}
+
+// Measures the Nano's real supply voltage (mV) using the internal 1.1 V reference.
+uint16_t readVccmV() {
+  ADMUX = _BV(REFS0) | _BV(MUX3) | _BV(MUX2) | _BV(MUX1);
+  delay(2);
+  ADCSRA |= _BV(ADSC);
+  while (bit_is_set(ADCSRA, ADSC));
+  uint32_t r = ADC;
+  return (uint16_t)(1125300UL / r);
 }
 
 // Send 't' in the Serial Monitor: 5 s capture, prints mean/min/max/spread per channel.
@@ -42,11 +56,18 @@ void stabilityTest() {
   uint16_t mn[16], mx[16];
   uint32_t sum[16];
   uint16_t n = 0;
+  uint16_t vccMin = 9999, vccMax = 0;
+  uint32_t ts = micros();
+  scan();
+  uint32_t scanUs = micros() - ts;
   for (uint8_t i = 0; i < 16; i++) { mn[i] = 1023; mx[i] = 0; sum[i] = 0; }
   Serial.println(F("STABILITY TEST 5 s - keep still"));
   uint32_t t0 = millis();
   while (millis() - t0 < 5000) {
     scan();
+    uint16_t vcc = readVccmV();
+    if (vcc < vccMin) vccMin = vcc;
+    if (vcc > vccMax) vccMax = vcc;
     for (uint8_t i = 0; i < 16; i++) {
       sum[i] += raw[i];
       if (raw[i] < mn[i]) mn[i] = raw[i];
@@ -62,6 +83,8 @@ void stabilityTest() {
     Serial.print(mx[i]); Serial.print(',');
     Serial.println(mx[i] - mn[i]);
   }
+  Serial.print(F("scan us: ")); Serial.println(scanUs);
+  Serial.print(F("Vcc mV min,max: ")); Serial.print(vccMin); Serial.print(','); Serial.println(vccMax);
   Serial.println(F("done"));
 }
 
@@ -124,7 +147,12 @@ void setup() {
 void loop() {
   static bool lastMode = false, lastCal = false;
   scan();
-  if (Serial.available() && Serial.read() == 't') stabilityTest();
+  if (Serial.available()) {
+    char c = Serial.read();
+    if (c == 't') stabilityTest();
+    else if (c == 'r') { reverseScan = !reverseScan; Serial.println(reverseScan ? F("scan order: 15 -> 0") : F("scan order: 0 -> 15")); }
+    else if (c == 'd') { settleUs = (settleUs == 20) ? 1000 : 20; Serial.print(F("settle us: ")); Serial.println(settleUs); }
+  }
 
   if (calibrating) {
     for (uint8_t i = 0; i < 16; i++) {
