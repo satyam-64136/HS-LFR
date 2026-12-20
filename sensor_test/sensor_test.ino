@@ -12,6 +12,7 @@
 #include "SSD1306AsciiWire.h"
 
 #define OLED_ADDR 0x3C            // some modules use 0x3D
+#define OLED_IS_SH1106 1          // 1 = SH1106 chip (most 1.3 inch modules), 0 = SSD1306 chip (0.96 inch modules)
 
 const uint8_t SIG = A0;
 const uint8_t SEL[4] = {A1, A2, A3, 4};   // S0, S1, S2, S3
@@ -257,7 +258,11 @@ void setup() {
   resetCal();
   Wire.begin();
   Wire.setClock(400000L);
-  oled.begin(&Adafruit128x64, OLED_ADDR);  // for a 1.3" SH1106 screen use &SH1106_128x64
+#if OLED_IS_SH1106
+  oled.begin(&SH1106_128x64, OLED_ADDR);
+#else
+  oled.begin(&Adafruit128x64, OLED_ADDR);
+#endif
   oled.setFont(Adafruit5x7);
   oled.clear();
 }
@@ -306,6 +311,10 @@ void loop() {
   if (now - lastDraw >= 250) { lastDraw = now; draw(); }
   if (screen != 2 && now - lastPrint >= 400) {   // 16 values per line, ~2 lines/sec; paused in HOLD
     lastPrint = now;
-    for (uint8_t i = 0; i < 16; i++) { Serial.print((screen == 3 && hasBase) ? lineVal[i] : raw[i]); Serial.print(i < 15 ? ',' : '\n'); }
+    for (uint8_t i = 0; i < 16; i++) {
+      if (screen == 3 && hasBase) Serial.print((int)lineVal[i]);   // 0, 100 or -1
+      else Serial.print(raw[i]);
+      Serial.print(i < 15 ? ',' : '\n');
+    }
   }
 }
