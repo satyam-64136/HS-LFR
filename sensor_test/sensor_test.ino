@@ -30,8 +30,39 @@ void scan() {
     for (uint8_t b = 0; b < 4; b++) digitalWrite(SEL[b], (ch >> b) & 1);
     delayMicroseconds(20);                // let the multiplexer settle
     analogRead(SIG);                      // throw-away read
-    raw[ch] = analogRead(SIG);
+    uint16_t sum = 0;
+    for (uint8_t k = 0; k < 4; k++) sum += analogRead(SIG);   // average 4 reads to cut noise
+    raw[ch] = sum >> 2;
   }
+}
+
+// Send 't' in the Serial Monitor: 5 s capture, prints mean/min/max/spread per channel.
+// Keep the sensor and paper completely still. Small spread = stable sensor.
+void stabilityTest() {
+  uint16_t mn[16], mx[16];
+  uint32_t sum[16];
+  uint16_t n = 0;
+  for (uint8_t i = 0; i < 16; i++) { mn[i] = 1023; mx[i] = 0; sum[i] = 0; }
+  Serial.println(F("STABILITY TEST 5 s - keep still"));
+  uint32_t t0 = millis();
+  while (millis() - t0 < 5000) {
+    scan();
+    for (uint8_t i = 0; i < 16; i++) {
+      sum[i] += raw[i];
+      if (raw[i] < mn[i]) mn[i] = raw[i];
+      if (raw[i] > mx[i]) mx[i] = raw[i];
+    }
+    n++;
+  }
+  Serial.println(F("ch,mean,min,max,spread"));
+  for (uint8_t i = 0; i < 16; i++) {
+    Serial.print(i); Serial.print(',');
+    Serial.print((uint16_t)(sum[i] / n)); Serial.print(',');
+    Serial.print(mn[i]); Serial.print(',');
+    Serial.print(mx[i]); Serial.print(',');
+    Serial.println(mx[i] - mn[i]);
+  }
+  Serial.println(F("done"));
 }
 
 bool pressed(uint8_t pin, bool &last) {
@@ -93,6 +124,7 @@ void setup() {
 void loop() {
   static bool lastMode = false, lastCal = false;
   scan();
+  if (Serial.available() && Serial.read() == 't') stabilityTest();
 
   if (calibrating) {
     for (uint8_t i = 0; i < 16; i++) {
