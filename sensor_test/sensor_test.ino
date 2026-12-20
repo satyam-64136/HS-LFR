@@ -20,6 +20,8 @@ const uint8_t BTN_CAL  = 11;              // starts / stops calibration
 
 SSD1306AsciiWire oled;
 
+const uint16_t MIN_RANGE = 80;            // calibration needs at least this much min-to-max range, else shown as --
+
 uint16_t raw[16], snap[16], vmin[16], vmax[16];
 bool calibrating = false;
 uint8_t screen = 0;                       // 0 = raw 0-1023, 1 = calibrated 0-100, 2 = HOLD (frozen)
@@ -50,10 +52,11 @@ uint16_t readVccmV() {
   return (uint16_t)(1125300UL / r);
 }
 
-// Send 'f': reads ONE channel (8) as fast as possible, 300 samples, and prints them one per line.
-// Open the Serial Plotter (115200) right after sending it. A regular wave = ambient light flicker
-// (mains lamps flicker at 100 Hz, about one wave per 90 samples). Flat line = no flicker.
-void flickerTest(uint8_t ch) {
+// Send 'f': reads ONE channel (8) as fast as possible (300 samples) and prints a short summary:
+// min/max/mean, number of up/down swings and an estimated flicker frequency in Hz,
+// then every 10th sample on one line. Send 'F' to print all 300 samples, one per line
+// (for the Serial Plotter). Mains lamps flicker at 100 Hz.
+void flickerTest(uint8_t ch, bool full) {
   static uint16_t buf[300];
   for (uint8_t b = 0; b < 4; b++) digitalWrite(SEL[b], (ch >> b) & 1);
   delay(2);
@@ -61,10 +64,58 @@ void flickerTest(uint8_t ch) {
   uint32_t t0 = micros();
   for (uint16_t i = 0; i < 300; i++) buf[i] = analogRead(SIG);
   uint32_t dt = micros() - t0;
-  Serial.print(F("flicker test ch ")); Serial.print(ch);
-  Serial.print(F(", us per sample: ")); Serial.println(dt / 300);
-  for (uint16_t i = 0; i < 300; i++) Serial.println(buf[i]);
+
+  uint16_t mn = 1023, mx = 0;
+  uint32_t sum = 0;
+  for (uint16_t i = 0; i < 300; i++) {
+    if (buf[i] < mn) mn = buf[i];
+    if (buf[i] > mx) mx = buf[i];
+    sum += buf[i];
+  }
+  uint16_t mean = sum / 300;
+  uint16_t hyst = (mx - mn) / 8;
+  bool above = buf[0] > mean;
+  uint16_t cross = 0;
+  for (uint16_t i = 1; i < 300; i++) {
+    if (above && buf[i] + hyst < mean) { above = false; cross++; }
+    else if (!above && buf[i] > mean + hyst) { above = true; cross++; }
+  }
+  Serial.print(F("flicker ch ")); Serial.print(ch);
+  Serial.print(F(" | us/sample ")); Serial.print(dt / 300);
+  Serial.print(F(" | min,max,mean ")); Serial.print(mn); Serial.print(',');
+  Serial.print(mx); Serial.print(','); Serial.println(mean);
+  if (mx - mn < 20) {
+    Serial.println(F("flat (range under 20): no flicker on this channel"));
+  } else {
+    Serial.print(F("swings: ")); Serial.print(cross);
+    Serial.print(F(" | approx Hz: ")); Serial.println((uint32_t)cross * 500000UL / dt);
+  }
+  if (full) {
+    for (uint16_t i = 0; i < 300; i++) Serial.println(buf[i]);
+  } else {
+    for (uint16_t i = 0; i < 300; i += 10) { Serial.print(buf[i]); Serial.print(i < 290 ? ',' : '\n'); }
+  }
   Serial.println(F("done"));
+}
+
+// Send 'v': measures the 5 V supply 300 times in a row (about 30 ms) and prints min/max in mV.
+// A p-p ripple above about 50 mV means the power supply itself is noisy (check USB/charger).
+void vccRippleTest() {
+  ADMUX = _BV(REFS0) | _BV(MUX3) | _BV(MUX2) | _BV(MUX1);
+  delay(5);
+  ADCSRA |= _BV(ADSC);
+  while (bit_is_set(ADCSRA, ADSC));          // throw-away conversion
+  uint16_t mn = 9999, mx = 0;
+  for (uint16_t i = 0; i < 300; i++) {
+    ADCSRA |= _BV(ADSC);
+    while (bit_is_set(ADCSRA, ADSC));
+    uint16_t mv = (uint16_t)(1125300UL / ADC);
+    if (mv < mn) mn = mv;
+    if (mv > mx) mx = mv;
+  }
+  Serial.print(F("Vcc mV min,max,p-p: "));
+  Serial.print(mn); Serial.print(','); Serial.print(mx); Serial.print(',');
+  Serial.println(mx - mn);
 }
 
 // Send 't' in the Serial Monitor: 5 s capture, prints mean/min/max/spread per channel.
@@ -135,9 +186,14 @@ void draw() {
     for (uint8_t c = 0; c < 4; c++) {
       uint8_t i = r * 4 + c;
       uint16_t v = (screen == 2) ? snap[i] : raw[i];
-      if (screen >= 1 && vmax[i] > vmin[i]) {
-        int32_t n = ((int32_t)v - (int32_t)vmin[i]) * 100L / ((int32_t)vmax[i] - (int32_t)vmin[i]);
-        v = constrain(n, 0, 100);
+      if (screen >= 1) {
+        if (vmax[i] >= vmin[i] + MIN_RANGE) {
+          int32_t n = ((int32_t)v - (int32_t)vmin[i]) * 100L / ((int32_t)vmax[i] - (int32_t)vmin[i]);
+          v = constrain(n, 0, 100);
+        } else {
+          oled.print(F("  -- "));          // weak or uncalibrated channel: do not trust it
+          continue;
+        }
       }
       num(v);
       oled.print(' ');
@@ -167,7 +223,9 @@ void loop() {
   if (Serial.available()) {
     char c = Serial.read();
     if (c == 't') stabilityTest();
-    else if (c == 'f') flickerTest(8);
+    else if (c == 'f') flickerTest(8, false);
+    else if (c == 'F') flickerTest(8, true);
+    else if (c == 'v') vccRippleTest();
     else if (c == 'r') { reverseScan = !reverseScan; Serial.println(reverseScan ? F("scan order: 15 -> 0") : F("scan order: 0 -> 15")); }
     else if (c == 'd') { settleUs = (settleUs == 20) ? 1000 : 20; Serial.print(F("settle us: ")); Serial.println(settleUs); }
   }
