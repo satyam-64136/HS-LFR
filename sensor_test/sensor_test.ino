@@ -21,10 +21,16 @@ const uint8_t BTN_CAL  = 11;              // starts / stops calibration
 SSD1306AsciiWire oled;
 
 const uint16_t MIN_RANGE = 80;            // calibration needs at least this much min-to-max range, else shown as --
+const int16_t LINE_MARGIN = 60;           // LINE view: a sensor is 100 when it reads this much above its white baseline
+uint16_t base[16];                        // white baseline per sensor (LINE view)
+int8_t lineVal[16];                       // LINE view result: 0 or 100, or -1 = no headroom (white already near 1023)
+const uint16_t BASE_MAX = 940;            // LINE view: a sensor whose white baseline is above this cannot show black
+bool hasBase = false;
+bool cmdMode = false, cmdCal = false;     // set by serial commands 'm' and 'c' (same as pressing the buttons)
 
 uint16_t raw[16], snap[16], vmin[16], vmax[16];
 bool calibrating = false;
-uint8_t screen = 0;                       // 0 = raw 0-1023, 1 = calibrated 0-100, 2 = HOLD (frozen)
+uint8_t screen = 0;                       // 0 = raw 0-1023, 1 = calibrated 0-100, 2 = HOLD (frozen), 3 = LINE 0/100
 uint32_t lastDraw = 0, lastPrint = 0;
 
 bool reverseScan = false;                 // 'r' in Serial Monitor: scan 15 -> 0 instead of 0 -> 15
@@ -174,11 +180,47 @@ void resetCal() {
   for (uint8_t i = 0; i < 16; i++) { vmin[i] = 1023; vmax[i] = 0; }
 }
 
+// LINE view: put all sensors over WHITE, press CAL (or send 'w') to store a baseline (32-scan average).
+// Then every sensor that reads LINE_MARGIN above its own baseline shows 100 (black), the rest 0.
+// The median of all 16 differences is subtracted first, so a level that drifts for ALL sensors
+// together (supply or pickup noise) is cancelled.
+void captureBase() {
+  uint32_t sum[16];
+  for (uint8_t i = 0; i < 16; i++) sum[i] = 0;
+  for (uint8_t n = 0; n < 32; n++) {
+    scan();
+    for (uint8_t i = 0; i < 16; i++) sum[i] += raw[i];
+  }
+  for (uint8_t i = 0; i < 16; i++) base[i] = sum[i] / 32;
+  hasBase = true;
+}
+
+void computeLine() {
+  int16_t d[16], srt[16];
+  uint8_t n = 0;
+  for (uint8_t i = 0; i < 16; i++) {
+    d[i] = (int16_t)raw[i] - (int16_t)base[i];
+    if (base[i] <= BASE_MAX) srt[n++] = d[i];   // only sensors with headroom vote for the median
+  }
+  for (uint8_t i = 1; i < n; i++) {       // insertion sort to find the median
+    int16_t k = srt[i];
+    int8_t j = i - 1;
+    while (j >= 0 && srt[j] > k) { srt[j + 1] = srt[j]; j--; }
+    srt[j + 1] = k;
+  }
+  int16_t med = (n >= 4) ? srt[n / 2] : 0;
+  for (uint8_t i = 0; i < 16; i++) {
+    if (base[i] > BASE_MAX) lineVal[i] = -1;
+    else lineVal[i] = (d[i] - med > LINE_MARGIN) ? 100 : 0;
+  }
+}
+
 void draw() {
   oled.setCursor(0, 0);
   if (calibrating) oled.print(F("CALIBRATING - sweep"));
   else if (screen == 0) oled.print(F("RAW 0-1023"));
   else if (screen == 1) oled.print(F("CALIBRATED 0-100"));
+  else if (screen == 3) oled.print(hasBase ? F("LINE 0/100 black=100") : F("CAL on WHITE first"));
   else oled.print(F("HOLD - MODE=next"));
   oled.clearToEOL();
   for (uint8_t r = 0; r < 4; r++) {       // each row = 4 channels: 0-3, 4-7, 8-11, 12-15
@@ -186,7 +228,10 @@ void draw() {
     for (uint8_t c = 0; c < 4; c++) {
       uint8_t i = r * 4 + c;
       uint16_t v = (screen == 2) ? snap[i] : raw[i];
-      if (screen >= 1) {
+      if (screen == 3) {
+        if (hasBase && lineVal[i] < 0) { oled.print(F("  -- ")); continue; }
+        v = hasBase ? lineVal[i] : 0;
+      } else if (screen >= 1) {
         if (vmax[i] >= vmin[i] + MIN_RANGE) {
           int32_t n = ((int32_t)v - (int32_t)vmin[i]) * 100L / ((int32_t)vmax[i] - (int32_t)vmin[i]);
           v = constrain(n, 0, 100);
@@ -201,7 +246,7 @@ void draw() {
     oled.clearToEOL();
   }
   oled.setCursor(0, 7);
-  oled.print(F("MODE=view  CAL=calib"));
+  oled.print(screen == 3 ? F("MODE=view  CAL=white") : F("MODE=view  CAL=calib"));
 }
 
 void setup() {
@@ -226,6 +271,9 @@ void loop() {
     else if (c == 'f') flickerTest(8, false);
     else if (c == 'F') flickerTest(8, true);
     else if (c == 'v') vccRippleTest();
+    else if (c == 'm') cmdMode = true;
+    else if (c == 'c') cmdCal = true;
+    else if (c == 'w') { captureBase(); Serial.println(F("white baseline set")); }
     else if (c == 'r') { reverseScan = !reverseScan; Serial.println(reverseScan ? F("scan order: 15 -> 0") : F("scan order: 0 -> 15")); }
     else if (c == 'd') { settleUs = (settleUs == 20) ? 1000 : 20; Serial.print(F("settle us: ")); Serial.println(settleUs); }
   }
@@ -236,21 +284,28 @@ void loop() {
       if (raw[i] > vmax[i]) vmax[i] = raw[i];
     }
   }
-  if (pressed(BTN_MODE, lastMode)) {
-    screen = (screen + 1) % 3;
+  if (pressed(BTN_MODE, lastMode) || cmdMode) {
+    cmdMode = false;
+    screen = (screen + 1) % 4;
     if (screen == 2) for (uint8_t i = 0; i < 16; i++) snap[i] = raw[i];   // freeze values
     delay(20);
   }
-  if (pressed(BTN_CAL, lastCal)) {
-    calibrating = !calibrating;
-    if (calibrating) resetCal();
+  if (pressed(BTN_CAL, lastCal) || cmdCal) {
+    cmdCal = false;
+    if (screen == 3) {
+      captureBase();                      // LINE view: CAL stores the white baseline
+    } else {
+      calibrating = !calibrating;
+      if (calibrating) resetCal();
+    }
     delay(20);
   }
+  if (screen == 3 && hasBase) computeLine();
 
   uint32_t now = millis();
   if (now - lastDraw >= 250) { lastDraw = now; draw(); }
   if (screen != 2 && now - lastPrint >= 400) {   // 16 values per line, ~2 lines/sec; paused in HOLD
     lastPrint = now;
-    for (uint8_t i = 0; i < 16; i++) { Serial.print(raw[i]); Serial.print(i < 15 ? ',' : '\n'); }
+    for (uint8_t i = 0; i < 16; i++) { Serial.print((screen == 3 && hasBase) ? lineVal[i] : raw[i]); Serial.print(i < 15 ? ',' : '\n'); }
   }
 }
