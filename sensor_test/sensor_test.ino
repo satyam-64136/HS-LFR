@@ -20,9 +20,9 @@ const uint8_t BTN_CAL  = 11;              // starts / stops calibration
 
 SSD1306AsciiWire oled;
 
-uint16_t raw[16], vmin[16], vmax[16];
+uint16_t raw[16], snap[16], vmin[16], vmax[16];
 bool calibrating = false;
-uint8_t screen = 0;                       // 0 = raw 0-1023, 1 = calibrated 0-100
+uint8_t screen = 0;                       // 0 = raw 0-1023, 1 = calibrated 0-100, 2 = HOLD (frozen)
 uint32_t lastDraw = 0, lastPrint = 0;
 
 void scan() {
@@ -56,15 +56,16 @@ void draw() {
   oled.setCursor(0, 0);
   if (calibrating) oled.print(F("CALIBRATING - sweep"));
   else if (screen == 0) oled.print(F("RAW 0-1023"));
-  else oled.print(F("CALIBRATED 0-100"));
+  else if (screen == 1) oled.print(F("CALIBRATED 0-100"));
+  else oled.print(F("HOLD - MODE=next"));
   oled.clearToEOL();
   for (uint8_t r = 0; r < 4; r++) {       // each row = 4 channels: 0-3, 4-7, 8-11, 12-15
     oled.setCursor(0, 2 + r);
     for (uint8_t c = 0; c < 4; c++) {
       uint8_t i = r * 4 + c;
-      uint16_t v = raw[i];
-      if (screen == 1 && vmax[i] > vmin[i]) {
-        int32_t n = ((int32_t)raw[i] - (int32_t)vmin[i]) * 100L / ((int32_t)vmax[i] - (int32_t)vmin[i]);
+      uint16_t v = (screen == 2) ? snap[i] : raw[i];
+      if (screen >= 1 && vmax[i] > vmin[i]) {
+        int32_t n = ((int32_t)v - (int32_t)vmin[i]) * 100L / ((int32_t)vmax[i] - (int32_t)vmin[i]);
         v = constrain(n, 0, 100);
       }
       num(v);
@@ -99,7 +100,11 @@ void loop() {
       if (raw[i] > vmax[i]) vmax[i] = raw[i];
     }
   }
-  if (pressed(BTN_MODE, lastMode)) { screen = (screen + 1) % 2; delay(20); }
+  if (pressed(BTN_MODE, lastMode)) {
+    screen = (screen + 1) % 3;
+    if (screen == 2) for (uint8_t i = 0; i < 16; i++) snap[i] = raw[i];   // freeze values
+    delay(20);
+  }
   if (pressed(BTN_CAL, lastCal)) {
     calibrating = !calibrating;
     if (calibrating) resetCal();
@@ -107,8 +112,8 @@ void loop() {
   }
 
   uint32_t now = millis();
-  if (now - lastDraw >= 150) { lastDraw = now; draw(); }
-  if (now - lastPrint >= 50) {            // 16 values per line, handy for the Serial Plotter
+  if (now - lastDraw >= 250) { lastDraw = now; draw(); }
+  if (screen != 2 && now - lastPrint >= 400) {   // 16 values per line, ~2 lines/sec; paused in HOLD
     lastPrint = now;
     for (uint8_t i = 0; i < 16; i++) { Serial.print(raw[i]); Serial.print(i < 15 ? ',' : '\n'); }
   }
