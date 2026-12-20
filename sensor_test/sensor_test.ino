@@ -50,6 +50,23 @@ uint16_t readVccmV() {
   return (uint16_t)(1125300UL / r);
 }
 
+// Send 'f': reads ONE channel (8) as fast as possible, 300 samples, and prints them one per line.
+// Open the Serial Plotter (115200) right after sending it. A regular wave = ambient light flicker
+// (mains lamps flicker at 100 Hz, about one wave per 90 samples). Flat line = no flicker.
+void flickerTest(uint8_t ch) {
+  static uint16_t buf[300];
+  for (uint8_t b = 0; b < 4; b++) digitalWrite(SEL[b], (ch >> b) & 1);
+  delay(2);
+  analogRead(SIG);
+  uint32_t t0 = micros();
+  for (uint16_t i = 0; i < 300; i++) buf[i] = analogRead(SIG);
+  uint32_t dt = micros() - t0;
+  Serial.print(F("flicker test ch ")); Serial.print(ch);
+  Serial.print(F(", us per sample: ")); Serial.println(dt / 300);
+  for (uint16_t i = 0; i < 300; i++) Serial.println(buf[i]);
+  Serial.println(F("done"));
+}
+
 // Send 't' in the Serial Monitor: 5 s capture, prints mean/min/max/spread per channel.
 // Keep the sensor and paper completely still. Small spread = stable sensor.
 void stabilityTest() {
@@ -150,6 +167,7 @@ void loop() {
   if (Serial.available()) {
     char c = Serial.read();
     if (c == 't') stabilityTest();
+    else if (c == 'f') flickerTest(8);
     else if (c == 'r') { reverseScan = !reverseScan; Serial.println(reverseScan ? F("scan order: 15 -> 0") : F("scan order: 0 -> 15")); }
     else if (c == 'd') { settleUs = (settleUs == 20) ? 1000 : 20; Serial.print(F("settle us: ")); Serial.println(settleUs); }
   }
