@@ -28,7 +28,7 @@ The sketch works with or without the OLED display. Everything can also be contro
 | --- | --- |
 | Arduino Nano (ATmega328P, 5 V) | CH340 clone boards work. If upload fails, choose Processor: ATmega328P (Old Bootloader). |
 | Dyoraa 16-channel curved sensor array | 16 x QRE1113GR, 74HCT4067 multiplexer, 5 V, analog output. Header order as printed: GND, Cin, S3, S2, S1, S0, VCC. |
-| SSD1306 OLED, 128x64, I2C (optional) | Default address 0x3C. A 1.3 inch SH1106 module needs a one-line change (see Configuration). |
+| OLED, 128x64, I2C (optional) | Default address 0x3C. Most 1.3 inch modules use the SH1106 chip (the sketch default). A 0.96 inch SSD1306 module needs one setting changed (see Configuration). |
 | 2 push buttons (optional) | MODE and CAL. Not needed if you use the serial commands. |
 
 ## Wiring
@@ -421,12 +421,13 @@ Constants near the top of `sensor_test.ino`:
 | Constant | Default | Meaning |
 | --- | --- | --- |
 | `OLED_ADDR` | `0x3C` | OLED I2C address. Some modules use `0x3D`. |
+| `OLED_IS_SH1106` | 1 | 1 for an SH1106 display (most 1.3 inch modules), 0 for an SSD1306 display (0.96 inch modules). |
 | `MIN_RANGE` | 80 | Minimum min-to-max range for a channel to be shown calibrated. |
 | `LINE_MARGIN` | 60 | How far above its baseline (after drift removal) a sensor must read to show 100. Try 40 for more sensitivity or 100 for fewer false detections. |
 | `BASE_MAX` | 940 | White baseline above which a channel is treated as having no headroom. |
 | `settleUs` | 20 | Multiplexer settle time in microseconds (toggle with `d`). |
 
-For an SH1106 (1.3 inch) display, change `&Adafruit128x64` to `&SH1106_128x64` in `setup()`.
+If the picture looks shifted by a couple of pixels or has noise on the edges, set `OLED_IS_SH1106` to the other value and re-upload.
 
 ## Files
 
