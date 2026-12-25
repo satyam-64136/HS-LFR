@@ -1,62 +1,105 @@
-#include <Wire.h>
-#include <SSD1306Ascii.h>
-#include <SSD1306AsciiWire.h>
+// B-FLOW R6 - All Buttons Test
+// Arduino Nano
+// Serial Monitor: 9600 baud
 
-SSD1306AsciiWire oled;
+#define UP_BUTTON A7
+#define SELECT_BUTTON 3
+#define DOWN_BUTTON 2
+#define STBY 4
 
-const uint8_t PWMA = 9, AIN1 = 5, AIN2 = 6;
-const uint8_t PWMB = 10, BIN1 = 8, BIN2 = 7;
-const uint8_t STBY = 3;
+bool lastUp = false;
+bool lastSelect = false;
+bool lastDown = false;
 
-// speed: -255 to 255
-void drive(uint8_t in1, uint8_t in2, uint8_t pwm, int speed) {
-  digitalWrite(in1, speed > 0);
-  digitalWrite(in2, speed < 0);
-  analogWrite(pwm, abs(speed));
-}
-
-void run(const char* label, int left, int right) {
-  Serial.println(label);
-  oled.setCursor(0, 3);
-  oled.print(label);
-  oled.clearToEOL();
-  oled.setCursor(0, 5);
-  oled.print(F("L: "));
-  oled.print(left);
-  oled.print(F("  R: "));
-  oled.print(right);
-  oled.clearToEOL();
-  drive(AIN1, AIN2, PWMA, left);
-  drive(BIN1, BIN2, PWMB, right);
-  delay(3000);
-  oled.setCursor(0, 3);
-  oled.print(F("STOP"));
-  oled.clearToEOL();
-  drive(AIN1, AIN2, PWMA, 0);
-  drive(BIN1, BIN2, PWMB, 0);
-  delay(1000);
-}
+bool upTested = false;
+bool selectTested = false;
+bool downTested = false;
+bool testComplete = false;
 
 void setup() {
-  Serial.begin(115200);
-  for (uint8_t p = 3; p <= 10; p++) {
-    if (p != 4) pinMode(p, OUTPUT);   // D4 is the Select button
-  }
-  digitalWrite(STBY, HIGH);
-  delay(2000);
+  Serial.begin(9600);
 
-  Wire.begin();
-  Wire.setClock(100000);
-  Wire.setWireTimeout(25000, true);
-  oled.begin(&SH1106_128x64, 0x3C);
-  oled.setFont(Adafruit5x7);
-  oled.clear();
-  oled.print(F("MOTOR DRIVER TEST"));
+  pinMode(SELECT_BUTTON, INPUT_PULLUP);
+  pinMode(DOWN_BUTTON, INPUT_PULLUP);
+
+  pinMode(STBY, OUTPUT);
+  digitalWrite(STBY, LOW);
+
+  pinMode(LED_BUILTIN, OUTPUT);
+
+  Serial.println("===== B-FLOW BUTTON TEST =====");
+  Serial.println("Press each button individually");
+  Serial.println("UP     -> A7");
+  Serial.println("SELECT -> D3");
+  Serial.println("DOWN   -> D2");
+  Serial.println("==============================");
 }
 
 void loop() {
-  run("A forward", 150, 0);
-  run("A reverse", -150, 0);
-  run("B forward", 0, 150);
-  run("B reverse", 0, -150);
+
+  int analogValue = analogRead(UP_BUTTON);
+
+  bool up = analogValue < 500;
+  bool selectBtn = digitalRead(SELECT_BUTTON) == LOW;
+  bool down = digitalRead(DOWN_BUTTON) == LOW;
+
+  // UP BUTTON
+  if (up != lastUp) {
+    delay(25);
+
+    if ((analogRead(UP_BUTTON) < 500) == up) {
+      lastUp = up;
+
+      if (up) {
+        Serial.println("UP PRESSED");
+      } else {
+        Serial.println("UP RELEASED");
+        upTested = true;
+      }
+    }
+  }
+
+  // SELECT BUTTON
+  if (selectBtn != lastSelect) {
+    delay(25);
+
+    if ((digitalRead(SELECT_BUTTON) == LOW) == selectBtn) {
+      lastSelect = selectBtn;
+
+      if (selectBtn) {
+        Serial.println("SELECT PRESSED");
+      } else {
+        Serial.println("SELECT RELEASED");
+        selectTested = true;
+      }
+    }
+  }
+
+  // DOWN BUTTON
+  if (down != lastDown) {
+    delay(25);
+
+    if ((digitalRead(DOWN_BUTTON) == LOW) == down) {
+      lastDown = down;
+
+      if (down) {
+        Serial.println("DOWN PRESSED");
+      } else {
+        Serial.println("DOWN RELEASED");
+        downTested = true;
+      }
+    }
+  }
+
+  // Built-in LED indication
+  digitalWrite(LED_BUILTIN, lastUp || lastSelect || lastDown);
+
+  // Test completion
+  if (upTested && selectTested && downTested && !testComplete) {
+    Serial.println("==============================");
+    Serial.println("ALL 3 BUTTONS TESTED!");
+    Serial.println("==============================");
+
+    testComplete = true;
+  }
 }
